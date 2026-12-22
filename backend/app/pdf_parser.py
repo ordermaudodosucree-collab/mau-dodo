@@ -184,7 +184,7 @@ def extraire_saint_aubin(texte: str) -> dict:
     m = re.search(r'Tel No\.:(\d+)', texte)
     if m: resultat["telephone_client"] = m.group(1)
 
-    m = re.search(r'Purchase Total MUR\s+([\d,]+\.?\d*)', texte)
+    m = re.search(r'Purchase Total(?:\s+MUR)?\s+([\d,]+\.?\d*)', texte)
     if m:
         try:
             resultat["montant_total"] = int(float(m.group(1).replace(',', '')))
@@ -222,9 +222,10 @@ def extraire_commande(pdf_chemin: str) -> dict:
     """
     with pdfplumber.open(pdf_chemin) as pdf:
         page = pdf.pages[0]
-        texte = page.extract_text() or ""
         tableaux = page.extract_tables()
         words = page.extract_words()
+        # On lit TOUTES les pages : le total est souvent sur la derniere
+        texte = "\n".join((pg.extract_text() or "") for pg in pdf.pages)
 
     format_pdf = detecter_format(texte)
 
