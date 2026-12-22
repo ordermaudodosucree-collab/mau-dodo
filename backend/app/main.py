@@ -86,6 +86,13 @@ def startup():
                 "quantite INTEGER NOT NULL);"
             ))
 
+            # Correction du nom client des anciennes commandes Saint Aubin
+            conn.execute(sqltext(
+                "UPDATE commandes SET client = 'SAINT AUBIN DISTRIBUTION LTEE', "
+                "telephone_client = '+230 626 1819' "
+                "WHERE UPPER(client) LIKE 'VERGER DES FRUITS%';"
+            ))
+
             conn.commit()
     except Exception as e:
         print(f'Migration info: {e}')

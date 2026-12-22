@@ -164,6 +164,10 @@ def extraire_purchase_order(texte: str) -> dict:
     return resultat
 
 
+CLIENT_SAINT_AUBIN = "SAINT AUBIN DISTRIBUTION LTEE"
+TEL_SAINT_AUBIN = "+230 626 1819"
+
+
 def extraire_saint_aubin(texte: str) -> dict:
     """Format Saint Aubin Distribution Ltée."""
     resultat = {
@@ -175,14 +179,13 @@ def extraire_saint_aubin(texte: str) -> dict:
     m = re.search(r'Purchase Order\s+(SAD\d+)', texte)
     if m: resultat["numero_commande"] = m.group(1)
 
-    m = re.search(r'To\s*:\s*\w+\s+(.+?)(?:Date|$)', texte, re.MULTILINE)
-    if m: resultat["client"] = m.group(1).strip()
+    # Le client est Saint Aubin Distribution (son nom est dans le logo, une image).
+    # Le "To :" du PDF est le fournisseur (nous), pas le client.
+    resultat["client"] = CLIENT_SAINT_AUBIN
+    resultat["telephone_client"] = TEL_SAINT_AUBIN
 
     m = re.search(r'Date\s*:\s*(\d{2}/\d{2}/\d{4})', texte)
     if m: resultat["date_commande"] = m.group(1)
-
-    m = re.search(r'Tel No\.:(\d+)', texte)
-    if m: resultat["telephone_client"] = m.group(1)
 
     m = re.search(r'Purchase Total(?:\s+MUR)?\s+([\d,]+\.?\d*)', texte)
     if m:
