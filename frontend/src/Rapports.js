@@ -18,6 +18,8 @@ export default function Rapports() {
 
   const [repasse, setRepasse] = useState({ etat: 'inactif', message: '', resultat: null });
   const timer = useRef(null);
+  const [selection, setSelection] = useState([]);   // numéros cochés à importer
+  const [enCours, setEnCours] = useState(false);
 
   // ── Rapport de performance ──
   const chargerRapport = useCallback(async () => {
@@ -83,19 +85,50 @@ export default function Rapports() {
     return () => clearInterval(timer.current);
   }, [repasse.etat, lireStatut, chargerRapport]);
 
-  const lancerRepasse = async (importer = false, corriger = false) => {
+  const lancerRepasse = async () => {
     try {
-      const res = await axios.post(
-        `${API}/rapports/repasse?annee=${annee}&importer=${importer}&corriger_totaux=${corriger}&key=${KEY}`);
+      setSelection([]);
+      const res = await axios.post(`${API}/rapports/repasse?annee=${annee}&key=${KEY}`);
       setRepasse(res.data);
     } catch (e) {
       toast.error(e.response?.data?.detail || 'Impossible de lancer la repasse');
     }
   };
 
-  const confirmerEtLancer = (importer, corriger, texte) => {
-    if (window.confirm(texte)) lancerRepasse(importer, corriger);
+  const importerSelection = async () => {
+    if (selection.length === 0) return;
+    if (!window.confirm(`Importer ${selection.length} commande(s) dans le logiciel ?\nLes autres ne seront pas touchées.`)) return;
+    try {
+      setEnCours(true);
+      const res = await axios.post(`${API}/rapports/repasse/importer?key=${KEY}`, { numeros: selection });
+      setRepasse(prev => ({ ...prev, resultat: res.data.resultat }));
+      setSelection([]);
+      toast.success(`${res.data.importees} commande(s) importée(s)`);
+      chargerRapport();
+    } catch (e) {
+      toast.error(e.response?.data?.detail || "Échec de l'import");
+    } finally {
+      setEnCours(false);
+    }
   };
+
+  const corrigerTotaux = async () => {
+    if (!window.confirm('Renseigner le total des commandes qui n\'en ont pas, d\'après leur PDF ?')) return;
+    try {
+      setEnCours(true);
+      const res = await axios.post(`${API}/rapports/repasse/corriger-totaux?key=${KEY}`);
+      setRepasse(prev => ({ ...prev, resultat: res.data.resultat }));
+      toast.success(`${res.data.corriges} total(aux) corrigé(s)`);
+      chargerRapport();
+    } catch (e) {
+      toast.error(e.response?.data?.detail || 'Échec de la correction');
+    } finally {
+      setEnCours(false);
+    }
+  };
+
+  const basculer = (numero) =>
+    setSelection(sel => sel.includes(numero) ? sel.filter(n => n !== numero) : [...sel, numero]);
 
   const r  = rapport?.resume;
   const rp = repasse.resultat;
@@ -220,7 +253,7 @@ export default function Rapports() {
         </p>
 
         <button className="rap-btn rap-btn-principal" disabled={repasse.etat === 'en_cours'}
-                onClick={() => lancerRepasse(false, false)}>
+                onClick={lancerRepasse}>
           {repasse.etat === 'en_cours' ? '⏳ Repasse en cours…' : '🔍 Lancer la vérification'}
         </button>
         {repasse.etat === 'en_cours' && <span className="rap-statut"> {repasse.message}</span>}
@@ -234,15 +267,15 @@ export default function Rapports() {
               <div className="rap-kpi"><div className="rap-kpi-val">{rp.commandes_uniques_gmail}</div><div className="rap-kpi-lib">Commandes trouvées dans Gmail</div></div>
               <div className="rap-kpi"><div className="rap-kpi-val">{rp.deja_en_base}</div><div className="rap-kpi-lib">Déjà dans le logiciel</div></div>
               <div className={`rap-kpi ${rp.manquantes.length ? 'rap-alerte' : 'rap-ok'}`}><div className="rap-kpi-val">{rp.manquantes.length}</div><div className="rap-kpi-lib">Manquantes</div></div>
-              <div className={`rap-kpi ${rp.pdf_illisibles.length ? 'rap-alerte' : 'rap-ok'}`}><div className="rap-kpi-val">{rp.pdf_illisibles.length}</div><div className="rap-kpi-lib">PDF illisibles</div></div>
+              <div className="rap-kpi"><div className="rap-kpi-val">{rp.autres_pdf.length}</div><div className="rap-kpi-lib">PDF ignorés</div></div>
             </div>
 
             <div className="rap-ca">
-              <div>CA enregistré dans le logiciel : <b>{mur(rp.ca.base_apres)}</b></div>
+              <div>CA enregistré dans le logiciel : <b>{mur(rp.ca.base)}</b></div>
               <div>CA calculé d'après les PDF de Gmail : <b>{mur(rp.ca.gmail_pdf)}</b></div>
-              {rp.ca.ecart_apres === 0
+              {rp.ca.ecart === 0
                 ? <div className="rap-ok-txt">✅ Les deux chiffres sont identiques.</div>
-                : <div className="rap-note">Écart : {mur(Math.abs(rp.ca.ecart_apres))} — normal si certaines commandes ne sont pas arrivées par mail ou si un PDF est illisible (voir ci-dessous).</div>}
+                : <div className="rap-note">Écart : {mur(Math.abs(rp.ca.ecart))} — normal si certaines commandes ne sont pas arrivées par mail ou si un PDF a été ignoré (voir ci-dessous).</div>}
             </div>
 
             {rp.importees.length > 0 && (
@@ -256,19 +289,36 @@ export default function Rapports() {
 
             {rp.manquantes.length > 0 && (
               <div className="rap-bloc rap-alerte-bloc">
-                <b>⚠️ {rp.manquantes.length} commande(s) reçue(s) par mail mais absente(s) du logiciel :</b>
-                <ul>{rp.manquantes.map(m => <li key={m.numero + m.fichier}>{m.date} — {m.numero} — {m.client} — {m.nb_produits} produits — {m.montant_total ? mur(m.montant_total) : 'sans total'}</li>)}</ul>
-                <button className="rap-btn" onClick={() => confirmerEtLancer(true, false,
-                  `Importer ${rp.manquantes.length} commande(s) manquante(s) dans le logiciel ?`)}>
-                  ➕ Importer ces commandes</button>
+                <b>⚠️ {rp.manquantes.length} bon(s) de commande Saint Aubin reçu(s) par mail mais absent(s) du logiciel.</b>
+                <p className="rap-note">Coche uniquement ceux que tu veux importer. Les autres ne seront pas touchés.</p>
+                <div className="rap-selection-actions">
+                  <button className="rap-lien" onClick={() => setSelection(rp.manquantes.filter(m => !m.suspect_test).map(m => m.numero))}>Tout cocher (sauf essais)</button>
+                  <button className="rap-lien" onClick={() => setSelection([])}>Tout décocher</button>
+                </div>
+                <ul className="rap-liste-cases">
+                  {rp.manquantes.map(m => (
+                    <li key={m.numero}>
+                      <label>
+                        <input type="checkbox" checked={selection.includes(m.numero)} onChange={() => basculer(m.numero)} />
+                        <span>
+                          <b>{m.numero}</b> — {m.date} — {m.nb_produits} produits — {m.montant_total ? mur(m.montant_total) : 'sans total'}
+                          <span className="rap-note"> · {m.fichier}</span>
+                          {m.suspect_test && <span className="rap-badge">échantillon / essai ?</span>}
+                        </span>
+                      </label>
+                    </li>
+                  ))}
+                </ul>
+                <button className="rap-btn rap-btn-principal" disabled={selection.length === 0 || enCours} onClick={importerSelection}>
+                  ➕ Importer la sélection ({selection.length})
+                </button>
               </div>
             )}
             {rp.totaux_a_corriger.length > 0 && (
               <div className="rap-bloc rap-alerte-bloc">
                 <b>⚠️ {rp.totaux_a_corriger.length} commande(s) sans total dans le logiciel (le PDF contient le total) :</b>
                 <ul>{rp.totaux_a_corriger.map(c => <li key={c.reference}>{c.reference} — {c.numero} — {mur(c.montant_total)}</li>)}</ul>
-                <button className="rap-btn" onClick={() => confirmerEtLancer(false, true,
-                  `Renseigner le total de ${rp.totaux_a_corriger.length} commande(s) d'après leur PDF ?`)}>
+                <button className="rap-btn" disabled={enCours} onClick={corrigerTotaux}>
                   🛠️ Corriger ces totaux</button>
               </div>
             )}
@@ -276,10 +326,10 @@ export default function Rapports() {
               <div className="rap-bloc rap-alerte-bloc"><b>⚠️ Montants différents entre le logiciel et le PDF (à vérifier à la main) :</b>
                 <ul>{rp.ecarts_montant.map(e => <li key={e.reference}>{e.reference} — {e.numero} — logiciel : {mur(e.montant_base)} / PDF : {mur(e.montant_pdf)}</li>)}</ul></div>
             )}
-            {rp.pdf_illisibles.length > 0 && (
-              <div className="rap-bloc rap-alerte-bloc"><b>⚠️ PDF que le logiciel n'a pas su lire (scan, photo ou autre format) :</b>
-                <ul>{rp.pdf_illisibles.map((p, i) => <li key={i}>{p.date} — {p.fichier} — {p.expediteur}</li>)}</ul>
-                <p className="rap-note">S'il s'agit de bons de commande, il faut les saisir ou demander un PDF numérique : leur montant n'est pas dans le CA.</p></div>
+            {rp.autres_pdf.length > 0 && (
+              <div className="rap-bloc"><b>ℹ️ {rp.autres_pdf.length} PDF ignoré(s)</b> (pas un bon de commande Saint Aubin lisible : autre client, autre document, scan ou photo) :
+                <ul>{rp.autres_pdf.map((p, i) => <li key={i}>{p.date} — {p.fichier} — {p.expediteur}</li>)}</ul>
+                <p className="rap-note">S'il s'agit d'un bon Saint Aubin scanné, demande un PDF numérique : son montant n'est pas dans le CA.</p></div>
             )}
             {rp.en_base_hors_gmail.length > 0 && (
               <div className="rap-bloc"><b>ℹ️ {rp.en_base_hors_gmail.length} commande(s) du logiciel sans mail correspondant dans Gmail</b> (créées à la main, tests, ou supprimées de Gmail) :
@@ -288,7 +338,7 @@ export default function Rapports() {
             {rp.doublons.length > 0 && (
               <div className="rap-bloc"><b>ℹ️ {rp.doublons.length} mail(s) en double</b> (même bon de commande reçu plusieurs fois, compté une seule fois).</div>
             )}
-            {rp.manquantes.length === 0 && rp.totaux_a_corriger.length === 0 && rp.pdf_illisibles.length === 0 && rp.ecarts_montant.length === 0 && (
+            {rp.manquantes.length === 0 && rp.totaux_a_corriger.length === 0 && rp.ecarts_montant.length === 0 && (
               <div className="rap-bloc rap-ok-bloc"><b>✅ Tout est en ordre : aucune commande manquante, aucun total manquant.</b></div>
             )}
           </div>

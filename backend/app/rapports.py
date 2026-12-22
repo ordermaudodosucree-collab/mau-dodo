@@ -7,8 +7,10 @@ Il est branché dans main.py avec 2 lignes (voir les instructions).
 Routes créées :
   GET  /rapports/performance?annee=2026          -> chiffres du rapport (JSON)
   GET  /rapports/performance/excel?annee=2026    -> rapport téléchargeable (.xlsx)
-  POST /rapports/repasse?annee=2026              -> lance la repasse annuelle (en arrière-plan)
+  POST /rapports/repasse?annee=2026              -> lance la repasse annuelle (lecture seule, en arrière-plan)
   GET  /rapports/repasse/statut                  -> résultat / avancement de la repasse
+  POST /rapports/repasse/importer                -> importe SEULEMENT les commandes cochées
+  POST /rapports/repasse/corriger-totaux         -> renseigne les totaux manquants d'après les PDF
 """
 import email
 import imaplib
@@ -23,7 +25,10 @@ from datetime import datetime
 from email.header import decode_header
 from email.utils import parseaddr, parsedate_to_datetime
 
+from typing import List
+
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
 from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
@@ -356,10 +361,16 @@ def rapport_performance_excel(annee: int = Query(default_factory=lambda: datetim
 
 # ══════════════════════════════════════════════════════════════
 #  2. REPASSE ANNUELLE (re-lecture de tous les mails de l'année)
+#     Plateforme réservée à Saint Aubin : seuls les bons "SAD…" sont retenus.
 # ══════════════════════════════════════════════════════════════
 EXPEDITEURS_IGNORES = ["noreply-apps-scripts", "noreply@", "no-reply@", "donotreply@"]
+RE_NUMERO_SAINT_AUBIN = re.compile(r"^SAD\d+$")      # numéros de bon Saint Aubin
+MOTS_TEST = ("SAMPLE", "NOT TO DELIVER", "TEST")      # fichiers qui ressemblent à des essais
+
 _verrou = threading.Lock()
 _etat = {"etat": "inactif", "message": "Aucune repasse lancée.", "resultat": None}
+_cache = {"annee": None, "lus": {}, "autres": [], "doublons": [], "nb_mails": 0, "nb_pdf": 0,
+          "dossier": None, "importees": [], "corriges": []}
 
 
 def _decoder(valeur):
@@ -422,8 +433,62 @@ def _ca_base(db, annee):
                if c.date_reception and c.date_reception.year == annee)
 
 
-def executer_repasse(annee: int, importer: bool, corriger_totaux: bool):
-    global _etat
+def _construire_resultat(db, annee):
+    """Compare ce qui a été lu dans Gmail (cache) avec la base. Rapide, sans toucher à Gmail."""
+    c0 = _cache
+    en_base = {}
+    for c in db.query(database.Commande).all():
+        n = _norm_numero(c.numero_commande)
+        if n and n not in en_base:
+            en_base[n] = c
+
+    manquantes, a_corriger, ecarts, deja = [], [], [], 0
+    for p in c0["lus"].values():
+        c = en_base.get(p["numero"])
+        if c is None:
+            manquantes.append(p)
+            continue
+        deja += 1
+        mp = p["montant_total"]
+        if mp:
+            if not _montant(c):
+                a_corriger.append((c, p))
+            elif _montant(c) != mp:
+                ecarts.append({"reference": c.reference, "numero": p["numero"],
+                               "montant_base": _montant(c), "montant_pdf": mp})
+
+    numeros_gmail = {p["numero"] for p in c0["lus"].values()}
+    hors_gmail = [{"reference": c.reference, "numero": c.numero_commande, "client": c.client}
+                  for c in db.query(database.Commande).all()
+                  if c.date_reception and c.date_reception.year == annee
+                  and _norm_numero(c.numero_commande) not in numeros_gmail]
+
+    def vue(p):
+        return {"numero": p["numero"], "client": p["client"], "montant_total": p["montant_total"],
+                "nb_produits": p["nb_produits"], "fichier": p["fichier"],
+                "date": p["date_mail"].strftime("%d/%m/%Y"), "suspect_test": p["suspect_test"]}
+
+    ca_gmail = sum(int(p["montant_total"] or 0) for p in c0["lus"].values())
+    ca_base = _ca_base(db, annee)
+    return {
+        "annee": annee, "termine_le": datetime.now().strftime("%d/%m/%Y %H:%M"),
+        "dossier_gmail": c0["dossier"],
+        "nb_mails": c0["nb_mails"], "nb_pdf": c0["nb_pdf"],
+        "commandes_uniques_gmail": len(c0["lus"]), "deja_en_base": deja,
+        "manquantes": [vue(p) for p in manquantes],
+        "importees": c0["importees"], "totaux_corriges": c0["corriges"],
+        "totaux_a_corriger": [{"reference": c.reference, "numero": p["numero"], "client": c.client,
+                               "montant_total": p["montant_total"]} for c, p in a_corriger],
+        "ecarts_montant": ecarts,
+        "autres_pdf": c0["autres"],
+        "doublons": c0["doublons"],
+        "en_base_hors_gmail": hors_gmail,
+        "ca": {"base": ca_base, "gmail_pdf": ca_gmail, "ecart": ca_gmail - ca_base},
+    }
+
+
+def executer_repasse(annee: int):
+    """LECTURE SEULE : relit Gmail, ne modifie jamais la base."""
     db = database.SessionLocal()
     try:
         adresse = (os.getenv("GMAIL_ADDRESS") or "").lower()
@@ -441,8 +506,7 @@ def executer_repasse(annee: int, importer: bool, corriger_totaux: bool):
         ids = _ids_mails_avec_pdf(mail, annee)
         _etat["message"] = f"{len(ids)} mails avec PDF à analyser…"
 
-        lus, illisibles, doublons = {}, [], []
-        nb_pdf = 0
+        lus, autres, doublons, nb_pdf = {}, [], [], 0
         for n, num in enumerate(ids, start=1):
             _etat["message"] = f"Analyse du mail {n}/{len(ids)}…"
             try:
@@ -473,104 +537,32 @@ def executer_repasse(annee: int, importer: bool, corriger_totaux: bool):
                     continue
                 nb_pdf += 1
                 d = _lire_pdf(contenu)
-                if not d or not d.get("client") or not d.get("produits"):
-                    illisibles.append({"fichier": nom_fichier, "expediteur": expediteur,
-                                       "date": date_mail.strftime("%d/%m/%Y")})
+                numero = _norm_numero((d or {}).get("numero_commande"))
+                date_txt = date_mail.strftime("%d/%m/%Y")
+
+                # Plateforme Saint Aubin : on ne garde que les bons "SAD…" lisibles
+                if not d or not d.get("client") or not d.get("produits") or not numero \
+                        or not RE_NUMERO_SAINT_AUBIN.match(numero):
+                    autres.append({"fichier": nom_fichier, "expediteur": expediteur, "date": date_txt})
                     continue
-                numero = _norm_numero(d.get("numero_commande"))
-                cle = numero or f"{d['client']}|{d.get('date_commande')}|{d.get('montant_total')}"
-                if cle in lus:
-                    doublons.append({"numero": numero, "fichier": nom_fichier, "date": date_mail.strftime("%d/%m/%Y")})
+                if numero in lus:
+                    doublons.append({"numero": numero, "fichier": nom_fichier, "date": date_txt})
                     continue
-                lus[cle] = {"numero": numero, "client": d["client"], "montant_total": d.get("montant_total"),
-                            "nb_produits": len(d["produits"]), "fichier": nom_fichier,
-                            "date_mail": date_mail, "data": d}
+                lus[numero] = {"numero": numero, "client": d["client"], "montant_total": d.get("montant_total"),
+                               "nb_produits": len(d["produits"]), "fichier": nom_fichier,
+                               "suspect_test": any(m in nom_fichier.upper() for m in MOTS_TEST),
+                               "date_mail": date_mail, "data": d}
         try:
             mail.logout()
         except Exception:
             pass
 
-        # ── Comparaison avec la base ──
         _etat["message"] = "Comparaison avec la base de données…"
-        en_base = {}
-        for c in db.query(database.Commande).all():
-            n = _norm_numero(c.numero_commande)
-            if n and n not in en_base:
-                en_base[n] = c
-
-        ca_avant = _ca_base(db, annee)
-        manquantes, a_corriger, ecarts, deja = [], [], [], 0
-        for cle, p in lus.items():
-            c = en_base.get(p["numero"]) if p["numero"] else None
-            if c is None:
-                manquantes.append(p)
-                continue
-            deja += 1
-            mp = p["montant_total"]
-            if mp:
-                if not _montant(c):
-                    a_corriger.append((c, p))
-                elif _montant(c) != mp:
-                    ecarts.append({"reference": c.reference, "numero": p["numero"],
-                                   "montant_base": _montant(c), "montant_pdf": mp})
-
-        importees, corriges = [], []
-        if importer:
-            for p in manquantes:
-                d = p["data"]
-                nouvelle = crud.creer_commande(db, schemas.CommandeCreate(
-                    client=d["client"], email_client=d.get("email_client"),
-                    telephone_client=d.get("telephone_client"), numero_commande=d.get("numero_commande"),
-                    date_commande=d.get("date_commande"), date_livraison=d.get("date_livraison"),
-                    montant_total=d.get("montant_total"),
-                    produits=[schemas.ProduitCreate(**x) for x in d["produits"]]))
-                nouvelle.pdf_nom = p["fichier"]
-                nouvelle.date_reception = p["date_mail"]
-                db.commit()
-                importees.append({"reference": nouvelle.reference, "numero": p["numero"], "client": p["client"],
-                                  "montant_total": p["montant_total"]})
-        if corriger_totaux:
-            for c, p in a_corriger:
-                c.montant_total = p["montant_total"]
-                corriges.append({"reference": c.reference, "numero": p["numero"], "client": c.client,
-                                 "montant_total": p["montant_total"]})
-            db.commit()
-
-        numeros_gmail = {p["numero"] for p in lus.values() if p["numero"]}
-        hors_gmail = [{"reference": c.reference, "numero": c.numero_commande, "client": c.client}
-                      for c in db.query(database.Commande).all()
-                      if c.date_reception and c.date_reception.year == annee
-                      and _norm_numero(c.numero_commande) not in numeros_gmail]
-
-        ca_gmail = sum(int(p["montant_total"] or 0) for p in lus.values())
-        ca_apres = _ca_base(db, annee)
-
-        def vue(p):
-            return {"numero": p["numero"], "client": p["client"], "montant_total": p["montant_total"],
-                    "nb_produits": p["nb_produits"], "fichier": p["fichier"],
-                    "date": p["date_mail"].strftime("%d/%m/%Y")}
-
-        _etat.update({
-            "etat": "termine",
-            "message": "Repasse terminée.",
-            "resultat": {
-                "annee": annee, "termine_le": datetime.now().strftime("%d/%m/%Y %H:%M"),
-                "dossier_gmail": dossier, "mode": {"importer": importer, "corriger_totaux": corriger_totaux},
-                "nb_mails": len(ids), "nb_pdf": nb_pdf, "commandes_uniques_gmail": len(lus),
-                "deja_en_base": deja,
-                "manquantes": [vue(p) for p in manquantes],
-                "importees": importees,
-                "totaux_a_corriger": [{"reference": c.reference, "numero": p["numero"], "client": c.client,
-                                       "montant_total": p["montant_total"]} for c, p in a_corriger]
-                                     if not corriger_totaux else [],
-                "totaux_corriges": corriges,
-                "ecarts_montant": ecarts,
-                "pdf_illisibles": illisibles,
-                "doublons": doublons,
-                "en_base_hors_gmail": hors_gmail,
-                "ca": {"base_avant": ca_avant, "gmail_pdf": ca_gmail, "base_apres": ca_apres,
-                       "ecart_apres": ca_gmail - ca_apres},
-            }})
+        _cache.update({"annee": annee, "lus": lus, "autres": autres, "doublons": doublons,
+                       "nb_mails": len(ids), "nb_pdf": nb_pdf, "dossier": dossier,
+                       "importees": [], "corriges": []})
+        _etat.update({"etat": "termine", "message": "Repasse terminée.",
+                      "resultat": _construire_resultat(db, annee)})
     except Exception as e:
         log.exception("Repasse: erreur")
         _etat.update({"etat": "erreur", "message": f"Erreur : {e}", "resultat": None})
@@ -579,8 +571,7 @@ def executer_repasse(annee: int, importer: bool, corriger_totaux: bool):
 
 
 @router.post("/repasse")
-def lancer_repasse(annee: int = Query(default_factory=lambda: datetime.now().year),
-                   importer: bool = False, corriger_totaux: bool = False):
+def lancer_repasse(annee: int = Query(default_factory=lambda: datetime.now().year)):
     if not os.getenv("GMAIL_ADDRESS") or not os.getenv("GMAIL_APP_PASSWORD"):
         raise HTTPException(status_code=400,
                             detail="GMAIL_ADDRESS / GMAIL_APP_PASSWORD absents de l'environnement du service web Render")
@@ -589,10 +580,61 @@ def lancer_repasse(annee: int = Query(default_factory=lambda: datetime.now().yea
             raise HTTPException(status_code=409, detail="Une repasse est déjà en cours")
         _etat.update({"etat": "en_cours", "message": "Connexion à Gmail…", "resultat": None,
                       "annee": annee, "demarre_le": datetime.now().strftime("%d/%m/%Y %H:%M")})
-    threading.Thread(target=executer_repasse, args=(annee, importer, corriger_totaux), daemon=True).start()
+    threading.Thread(target=executer_repasse, args=(annee,), daemon=True).start()
     return _etat
 
 
 @router.get("/repasse/statut")
 def statut_repasse():
     return _etat
+
+
+class SelectionImport(BaseModel):
+    numeros: List[str]
+
+
+@router.post("/repasse/importer")
+def importer_selection(sel: SelectionImport, db: Session = Depends(get_db)):
+    """Importe UNIQUEMENT les commandes dont le numéro est dans la sélection."""
+    if _etat.get("etat") != "termine" or not _cache["lus"]:
+        raise HTTPException(status_code=400, detail="Lance d'abord la vérification")
+    voulus = {_norm_numero(n) for n in sel.numeros}
+    deja = {_norm_numero(c.numero_commande) for c in db.query(database.Commande).all()}
+    nb = 0
+    for numero in voulus:
+        p = _cache["lus"].get(numero)
+        if not p or numero in deja:
+            continue
+        d = p["data"]
+        nouvelle = crud.creer_commande(db, schemas.CommandeCreate(
+            client=d["client"], email_client=d.get("email_client"),
+            telephone_client=d.get("telephone_client"), numero_commande=d.get("numero_commande"),
+            date_commande=d.get("date_commande"), date_livraison=d.get("date_livraison"),
+            montant_total=d.get("montant_total"),
+            produits=[schemas.ProduitCreate(**x) for x in d["produits"]]))
+        nouvelle.pdf_nom = p["fichier"]
+        nouvelle.date_reception = p["date_mail"]      # date réelle du mail, pas celle d'aujourd'hui
+        db.commit()
+        _cache["importees"].append({"reference": nouvelle.reference, "numero": numero,
+                                    "client": p["client"], "montant_total": p["montant_total"]})
+        nb += 1
+    _etat["resultat"] = _construire_resultat(db, _cache["annee"])
+    return {"importees": nb, "resultat": _etat["resultat"]}
+
+
+@router.post("/repasse/corriger-totaux")
+def corriger_totaux(db: Session = Depends(get_db)):
+    """Renseigne le total des commandes qui n'en ont pas, d'après le PDF trouvé dans Gmail."""
+    if _etat.get("etat") != "termine" or not _cache["lus"]:
+        raise HTTPException(status_code=400, detail="Lance d'abord la vérification")
+    nb = 0
+    for c in db.query(database.Commande).all():
+        p = _cache["lus"].get(_norm_numero(c.numero_commande))
+        if p and p["montant_total"] and not _montant(c):
+            c.montant_total = p["montant_total"]
+            _cache["corriges"].append({"reference": c.reference, "numero": p["numero"],
+                                       "client": c.client, "montant_total": p["montant_total"]})
+            nb += 1
+    db.commit()
+    _etat["resultat"] = _construire_resultat(db, _cache["annee"])
+    return {"corriges": nb, "resultat": _etat["resultat"]}

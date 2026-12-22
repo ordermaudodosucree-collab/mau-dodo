@@ -47,3 +47,11 @@
 .rap-alerte-bloc { border-color: #e5b25d; background: #fff8ea; }
 .rap-ok-bloc { border-color: #a9d3a0; background: #f4fbf2; }
 @media (max-width: 600px) { .rap-grille { grid-template-columns: 1fr; } }
+
+.rap-liste-cases { list-style: none; padding: 0; margin: 10px 0 14px; }
+.rap-liste-cases li { padding: 7px 0; border-bottom: 1px solid #f1e4cf; }
+.rap-liste-cases label { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; line-height: 1.5; }
+.rap-liste-cases input { margin-top: 5px; width: 17px; height: 17px; accent-color: #7b4a1e; flex-shrink: 0; }
+.rap-selection-actions { display: flex; gap: 16px; margin: 6px 0; }
+.rap-lien { background: none; border: none; color: #7b4a1e; text-decoration: underline; cursor: pointer; font-size: 13px; padding: 0; }
+.rap-badge { display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 10px; background: #fde7c2; color: #8a5a00; font-size: 11px; font-weight: 600; }
