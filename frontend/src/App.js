@@ -6,6 +6,7 @@ import Stocks from './Stocks';
 import Historique from './Historique';
 import { Toaster } from 'react-hot-toast';
 import Matieres from './Matieres';
+import Rapports from './Rapports';
 import './App.css';
 
 function App() {
@@ -19,7 +20,8 @@ function App() {
       {page === 'dashboard'  && <Dashboard />}
       {page === 'stocks'     && <Stocks />}
       {page === 'historique' && <Historique />}
-      {page === 'matieres' && <Matieres />}
+      {page === 'matieres'   && <Matieres />}
+      {page === 'rapports'   && <Rapports />}
     </div>
   );
 }

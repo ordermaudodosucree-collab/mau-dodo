@@ -8,7 +8,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 
 from .database import init_db, get_db, MatierePremiere, Recette, RecetteIngredient
-from . import crud, schemas
+from . import crud, schemas, database, rapports
+import logging
+log = logging.getLogger(__name__)
 from .pdf_parser import extraire_commande
 from sqlalchemy import text as sqltext
 from .notifier import notif_nouvelle_commande, notif_rupture_stock
@@ -31,6 +33,9 @@ def verifier_cle_api(request: Request, key: str = Query(None)):
 # INITIALISATION
 # ──────────────────────────────────────────
 app = FastAPI(title="Mau Dodo Sucrée API", dependencies=[Depends(verifier_cle_api)])
+
+# Rapports + repasse annuelle
+app.include_router(rapports.router)
 
 # Dossier de stockage des PDFs
 STORAGE_DIR = "storage/commandes"

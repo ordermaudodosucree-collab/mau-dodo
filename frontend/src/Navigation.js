@@ -36,15 +36,19 @@ export default function Navigation({ page, setPage }) {
           onClick={() => setPage('historique')}
         >
           📜 Historique
-          </button>
-
-          <button
+        </button>
+        <button
           className={`nav-btn ${page === 'matieres' ? 'active' : ''}`}
           onClick={() => setPage('matieres')}
         >
           🧪 Matières
         </button>
-
+        <button
+          className={`nav-btn ${page === 'rapports' ? 'active' : ''}`}
+          onClick={() => setPage('rapports')}
+        >
+          📑 Rapports
+        </button>
       </div>
     </nav>
   );
