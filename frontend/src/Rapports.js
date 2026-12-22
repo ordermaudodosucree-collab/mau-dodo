@@ -9,12 +9,119 @@ const KEY = process.env.REACT_APP_API_SECRET_KEY || '';
 const mur = (n) => new Intl.NumberFormat('fr-FR').format(Math.round(n || 0)) + ' MUR';
 const nb  = (n) => new Intl.NumberFormat('fr-FR').format(n || 0);
 
+const PALETTE = ['#5A3218', '#C8873F', '#E3B97A', '#8F6B4A', '#B9A58F', '#D9822B', '#4C8C4A', '#3F6FA8'];
+
+// Graphique en barres (SVG) : CA par mois
+function GraphiqueMois({ mois }) {
+  const L = 680, H = 235, mg = { g: 46, d: 10, h: 22, b: 28 };
+  const max = Math.max(...mois.map(m => m.ca), 1);
+  let pas = Math.pow(10, Math.floor(Math.log10(max)));
+  for (const k of [1, 2, 2.5, 5, 10]) { if (max / (pas * k) <= 4) { pas *= k; break; } }
+  const plafond = pas * Math.ceil(max / pas);
+  const graduations = [];
+  for (let v = 0; v <= plafond + 1; v += pas) graduations.push(v);
+  const largeurCol = (L - mg.g - mg.d) / 12;
+  const y = (v) => H - mg.b - ((H - mg.b - mg.h) * v) / plafond;
+  const court = (v) => (v >= 1000 ? `${Math.round(v / 1000)} k` : `${v}`);
+  return (
+    <svg viewBox={`0 0 ${L} ${H}`} className="rap-svg" role="img" aria-label="Chiffre d'affaires par mois">
+      {graduations.map(v => (
+        <g key={v}>
+          <line x1={mg.g} x2={L - mg.d} y1={y(v)} y2={y(v)} stroke={v ? '#E8DCCB' : '#8A7561'} strokeWidth="1" />
+          <text x={mg.g - 6} y={y(v) + 3} textAnchor="end" fontSize="10" fill="#8A7561">{court(v)}</text>
+        </g>
+      ))}
+      {mois.map((m, i) => {
+        const bw = largeurCol * 0.6;
+        const x = mg.g + i * largeurCol + (largeurCol - bw) / 2;
+        const h = (H - mg.b - mg.h) * m.ca / plafond;
+        return (
+          <g key={m.mois}>
+            <title>{`${m.nom} : ${mur(m.ca)} (${m.commandes} commande(s))`}</title>
+            {m.ca > 0 && <rect x={x} y={y(m.ca)} width={bw} height={h} rx="3" fill="#C8873F" />}
+            {m.ca > 0 && <text x={x + bw / 2} y={y(m.ca) - 5} textAnchor="middle" fontSize="10" fontWeight="700" fill="#5A3218">{court(m.ca)}</text>}
+            <text x={x + bw / 2} y={H - 10} textAnchor="middle" fontSize="10.5" fill="#8A7561">{m.nom.slice(0, 3)}</text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+// Anneau (SVG) + légende
+function Anneau({ donnees }) {
+  const total = donnees.reduce((a, d) => a + d.valeur, 0);
+  const R = 52, C = 2 * Math.PI * R;
+  let cumul = 0;
+  if (!total) return <p className="rap-note">Aucune donnée</p>;
+  return (
+    <div className="rap-anneau">
+      <svg viewBox="0 0 140 140" className="rap-anneau-svg" role="img" aria-label="Unités par grammage">
+        <g transform="rotate(-90 70 70)">
+          {donnees.map((d, i) => {
+            const len = (d.valeur / total) * C;
+            const el = <circle key={d.libelle} cx="70" cy="70" r={R} fill="none" stroke={PALETTE[i % PALETTE.length]}
+                               strokeWidth="26" strokeDasharray={`${len} ${C - len}`} strokeDashoffset={-cumul} />;
+            cumul += len;
+            return el;
+          })}
+        </g>
+        <text x="70" y="68" textAnchor="middle" fontSize="19" fontWeight="700" fill="#5A3218">{nb(total)}</text>
+        <text x="70" y="84" textAnchor="middle" fontSize="10" fill="#8A7561">unités</text>
+      </svg>
+      <ul className="rap-legende">
+        {donnees.map((d, i) => (
+          <li key={d.libelle}>
+            <span className="rap-puce" style={{ background: PALETTE[i % PALETTE.length] }} />
+            <div><b>{d.libelle}</b><div className="rap-note">{nb(d.valeur)} u. · {String(d.part).replace('.', ',')} %</div></div>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+// Classement en barres horizontales (top produits)
+function Classement({ lignes }) {
+  const max = Math.max(...lignes.map(l => l.valeur), 1);
+  if (!lignes.length) return <p className="rap-note">Aucune vente enregistrée sur la période.</p>;
+  return (
+    <div className="rap-classement">
+      {lignes.map((l, i) => (
+        <div className="rap-classement-ligne" key={l.libelle} title={l.libelle}>
+          <div className="rap-classement-nom"><span className="rap-rang">{i + 1}</span>{l.libelle}</div>
+          <div className="rap-classement-piste">
+            <div className="rap-classement-barre" style={{ width: `${Math.max(2, (l.valeur / max) * 100)}%`, background: i === 0 ? '#5A3218' : '#C8873F' }} />
+          </div>
+          <div className="rap-classement-val">{nb(l.valeur)}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// Barres de répartition en pourcentage
+function Barres({ lignes }) {
+  if (!lignes.length) return <p className="rap-note">Aucune donnée</p>;
+  return (
+    <div className="rap-barres">
+      {lignes.map(l => (
+        <div key={l.libelle} className="rap-barres-ligne">
+          <div className="rap-barres-tete"><b>{l.libelle}</b><b className="rap-brun">{String(l.part).replace('.', ',')} %</b></div>
+          <div className="rap-barres-piste"><div style={{ width: `${Math.max(1.5, l.part)}%`, background: l.couleur }} /></div>
+          <div className="rap-note">{l.detail}</div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export default function Rapports() {
   const anneeCourante = new Date().getFullYear();
   const [annee, setAnnee]           = useState(anneeCourante);
   const [rapport, setRapport]       = useState(null);
   const [chargement, setChargement] = useState(true);
-  const [telechargement, setTelechargement] = useState(false);
+  const [telechargement, setTelechargement] = useState(false);   // false | 'excel' | 'pdf'
 
   const [repasse, setRepasse] = useState({ etat: 'inactif', message: '', resultat: null });
   const timer = useRef(null);
@@ -36,15 +143,16 @@ export default function Rapports() {
 
   useEffect(() => { chargerRapport(); }, [chargerRapport]);
 
-  const telechargerExcel = async () => {
+  const telecharger = async (format) => {
+    const ext = format === 'pdf' ? 'pdf' : 'xlsx';
     try {
-      setTelechargement(true);
-      const res = await axios.get(`${API}/rapports/performance/excel?annee=${annee}&key=${KEY}`,
+      setTelechargement(format);
+      const res = await axios.get(`${API}/rapports/performance/${format}?annee=${annee}&key=${KEY}`,
         { responseType: 'blob' });
       const url = window.URL.createObjectURL(new Blob([res.data]));
       const a = document.createElement('a');
       a.href = url;
-      a.download = `Rapport_performance_${annee}.xlsx`;
+      a.download = `Rapport_performance_${annee}.${ext}`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -151,114 +259,105 @@ export default function Rapports() {
 
   const r  = rapport?.resume;
   const rp = repasse.resultat;
-  const maxMois = rapport ? Math.max(...rapport.ca_par_mois.map(m => m.ca), 1) : 1;
-  const maxProd = rapport?.produits?.length ? rapport.produits[0].unites : 1;
+  const evolution = (r && r.ca_annee_precedente)
+    ? (() => { const e = Math.round(1000 * (r.ca - r.ca_annee_precedente) / r.ca_annee_precedente) / 10;
+               return `${e >= 0 ? '+' : ''}${String(e).replace('.', ',')} %`; })()
+    : null;
   const annees = [anneeCourante, anneeCourante - 1, anneeCourante - 2];
 
   return (
     <div className="rapports">
       <div className="rap-header">
-        <h2 className="rap-title">📑 Rapports</h2>
+        <div>
+          <h2 className="rap-title">📑 Rapports</h2>
+          <div className="rap-soustitre">Tableau de bord de performance · {annee}</div>
+        </div>
         <div className="rap-actions">
           <select className="rap-select" value={annee} onChange={(e) => setAnnee(Number(e.target.value))}>
             {annees.map(a => <option key={a} value={a}>{a}</option>)}
           </select>
-          <button className="rap-btn rap-btn-principal" onClick={telechargerExcel} disabled={telechargement}>
-            {telechargement ? 'Préparation…' : '⬇️ Télécharger le rapport (Excel)'}
+          <button className="rap-btn rap-btn-principal" onClick={() => telecharger('pdf')} disabled={!!telechargement}>
+            {telechargement === 'pdf' ? 'Préparation…' : '📄 Télécharger en PDF'}
+          </button>
+          <button className="rap-btn" onClick={() => telecharger('excel')} disabled={!!telechargement}>
+            {telechargement === 'excel' ? 'Préparation…' : '📊 Télécharger en Excel'}
           </button>
         </div>
       </div>
 
-      {/* ───────── RAPPORT DE PERFORMANCE ───────── */}
-      {chargement && <div className="rap-chargement">Chargement du rapport…</div>}
+      {/* ───────── TABLEAU DE BORD ───────── */}
+      {chargement && <div className="rap-chargement">Chargement du tableau de bord…</div>}
 
       {!chargement && rapport && (
         <>
           <div className="rap-kpis">
-            <div className="rap-kpi"><div className="rap-kpi-val">{mur(r.ca)}</div><div className="rap-kpi-lib">Chiffre d'affaires {annee}</div>
-              {r.ca_annee_precedente > 0 && <div className="rap-kpi-sub">{annee - 1} : {mur(r.ca_annee_precedente)}</div>}</div>
-            <div className="rap-kpi"><div className="rap-kpi-val">{nb(r.nb_commandes)}</div><div className="rap-kpi-lib">Commandes</div>
-              <div className="rap-kpi-sub">{r.nb_livrees} livrées ({r.taux_livraison} %)</div></div>
-            <div className="rap-kpi"><div className="rap-kpi-val">{mur(r.panier_moyen)}</div><div className="rap-kpi-lib">Panier moyen</div>
-              <div className="rap-kpi-sub">{r.nb_clients} client(s)</div></div>
-            <div className="rap-kpi"><div className="rap-kpi-val">{nb(r.unites_vendues)}</div><div className="rap-kpi-lib">Unités vendues</div>
-              <div className="rap-kpi-sub">{nb(r.poids_total_kg)} kg au total</div></div>
+            {[
+              { cls: 'brun',    lib: "Chiffre d'affaires", val: mur(r.ca), sub: evolution ? <span className={evolution.startsWith('+') ? 'rap-up' : 'rap-down'}>{evolution} vs {annee - 1}</span> : `${r.nb_clients} client(s)` },
+              { cls: 'vert',    lib: 'Commandes', val: nb(r.nb_commandes), sub: `${r.nb_livrees} livrée(s)` },
+              { cls: 'bleu',    lib: 'Panier moyen', val: mur(r.panier_moyen), sub: 'par commande avec montant' },
+              { cls: 'orange',  lib: 'Unités vendues', val: nb(r.unites_vendues), sub: `${new Intl.NumberFormat('fr-FR').format(r.poids_total_kg)} kg au total` },
+              { cls: 'caramel', lib: 'Taux de livraison', val: `${String(r.taux_livraison).replace('.', ',')} %`, sub: r.delai_moyen_jours != null ? `délai moyen ${String(r.delai_moyen_jours).replace('.', ',')} j` : 'délai : n/a' },
+            ].map(k => (
+              <div className={`rap-kpi rap-kpi-${k.cls}`} key={k.lib}>
+                <div className="rap-kpi-lib">{k.lib}</div>
+                <div className="rap-kpi-val">{k.val}</div>
+                <div className="rap-kpi-sub">{k.sub}</div>
+              </div>
+            ))}
+          </div>
+
+          <div className="rap-grille rap-grille-3">
+            <div className="rap-carte rap-large">
+              <div className="rap-carte-tete"><h3>Chiffre d'affaires par mois</h3><span>Total {mur(r.ca)}</span></div>
+              <GraphiqueMois mois={rapport.ca_par_mois} />
+            </div>
+            <div className="rap-carte">
+              <div className="rap-carte-tete"><h3>Unités par grammage</h3></div>
+              <Anneau donnees={rapport.grammages.map(g => ({ libelle: g.grammage ? `${g.grammage} g` : 'Non précisé', valeur: g.unites, part: g.part_unites }))} />
+            </div>
+          </div>
+
+          <div className="rap-grille rap-grille-3">
+            <div className="rap-carte rap-large">
+              <div className="rap-carte-tete"><h3>🏆 Les 10 produits les plus vendus</h3><span>unités</span></div>
+              <Classement lignes={rapport.produits.slice(0, 10).map(p => ({ libelle: p.produit, valeur: p.unites, detail: p.grammage ? `${p.grammage} g` : '' }))} />
+              {rapport.produits.length > 10 && <p className="rap-note">Classement complet dans le PDF et le fichier Excel.</p>}
+            </div>
+            <div className="rap-colonne">
+              <div className="rap-carte">
+                <div className="rap-carte-tete"><h3>Catégories</h3></div>
+                <Barres lignes={rapport.categories.map((c, i) => ({ libelle: c.categorie, part: c.part_unites, detail: `${nb(c.unites)} unités · ${String(c.poids_kg).replace('.', ',')} kg`, couleur: PALETTE[i % PALETTE.length] }))} />
+              </div>
+              <div className="rap-carte">
+                <div className="rap-carte-tete"><h3>Clients</h3><span>part du CA</span></div>
+                <Barres lignes={rapport.clients.slice(0, 5).map((c, i) => ({ libelle: c.client, part: c.part_ca, detail: `${mur(c.ca)} · ${c.commandes} commande(s)`, couleur: i === 0 ? PALETTE[0] : PALETTE[1] }))} />
+              </div>
+            </div>
           </div>
 
           <div className="rap-carte">
-            <h3>💡 Points clés</h3>
+            <div className="rap-carte-tete"><h3>💡 Points clés</h3></div>
             <ul className="rap-points">
               {rapport.points_cles.map((p, i) => <li key={i}>{p}</li>)}
             </ul>
           </div>
 
-          <div className="rap-grille">
-            <div className="rap-carte">
-              <h3>CA par mois</h3>
-              <div className="rap-mois">
-                {rapport.ca_par_mois.map(m => (
-                  <div className="rap-mois-col" key={m.mois} title={`${m.nom} : ${mur(m.ca)} (${m.commandes} commande(s))`}>
-                    <div className="rap-mois-barre" style={{ height: `${(m.ca / maxMois) * 100}%` }} />
-                    <div className="rap-mois-nom">{m.nom.slice(0, 3)}</div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="rap-carte">
-              <h3>Unités vendues par grammage</h3>
+          <details className="rap-carte rap-details">
+            <summary>🧮 Chaque produit par grammage (unités)</summary>
+            <div className="rap-tableau-scroll">
               <table className="rap-table">
-                <thead><tr><th>Grammage</th><th>Unités</th><th>Part</th><th>Poids</th></tr></thead>
+                <thead><tr><th>Produit</th>{rapport.matrice.grammages.map(g => <th key={g} className="rap-num">{g ? `${g} g` : 'Non précisé'}</th>)}<th className="rap-num">Total</th></tr></thead>
                 <tbody>
-                  {rapport.grammages.map(g => (
-                    <tr key={g.grammage}>
-                      <td>{g.grammage ? `${g.grammage} g` : 'Non précisé'}</td>
-                      <td><b>{nb(g.unites)}</b></td>
-                      <td>{g.part_unites} %</td>
-                      <td>{nb(g.poids_kg)} kg</td>
-                    </tr>
+                  {rapport.matrice.lignes.map(l => (
+                    <tr key={l.produit}><td>{l.produit}</td>
+                      {rapport.matrice.grammages.map(g => <td key={g} className="rap-num">{l.valeurs[String(g)] ? nb(l.valeurs[String(g)]) : '–'}</td>)}
+                      <td className="rap-num"><b>{nb(l.total)}</b></td></tr>
                   ))}
-                  {rapport.grammages.length === 0 && <tr><td colSpan="4">Aucune donnée</td></tr>}
+                  {rapport.matrice.lignes.length === 0 && <tr><td colSpan="3">Aucune donnée</td></tr>}
                 </tbody>
               </table>
             </div>
-          </div>
-
-          <div className="rap-grille">
-            <div className="rap-carte">
-              <h3>🏆 Produits les plus vendus</h3>
-              <table className="rap-table">
-                <thead><tr><th>#</th><th>Produit</th><th>Unités</th></tr></thead>
-                <tbody>
-                  {rapport.produits.slice(0, 10).map((p, i) => (
-                    <tr key={p.produit}>
-                      <td>{i + 1}</td>
-                      <td>{p.produit}
-                        <div className="rap-barre"><div style={{ width: `${(p.unites / maxProd) * 100}%` }} /></div>
-                      </td>
-                      <td><b>{nb(p.unites)}</b></td>
-                    </tr>
-                  ))}
-                  {rapport.produits.length === 0 && <tr><td colSpan="3">Aucune donnée</td></tr>}
-                </tbody>
-              </table>
-              {rapport.produits.length > 10 && <p className="rap-note">Liste complète dans le fichier Excel.</p>}
-            </div>
-
-            <div className="rap-carte">
-              <h3>Clients</h3>
-              <table className="rap-table">
-                <thead><tr><th>Client</th><th>CA</th><th>Part</th></tr></thead>
-                <tbody>
-                  {rapport.clients.slice(0, 8).map(c => (
-                    <tr key={c.client}><td>{c.client}<div className="rap-note">{c.commandes} commande(s)</div></td>
-                      <td>{mur(c.ca)}</td><td>{c.part_ca} %</td></tr>
-                  ))}
-                  {rapport.clients.length === 0 && <tr><td colSpan="3">Aucune donnée</td></tr>}
-                </tbody>
-              </table>
-            </div>
-          </div>
+          </details>
         </>
       )}
 
