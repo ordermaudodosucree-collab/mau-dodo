@@ -78,6 +78,14 @@ def _montant(c) -> int:
 # ══════════════════════════════════════════════════════════════
 #  1. RAPPORT DE PERFORMANCE
 # ══════════════════════════════════════════════════════════════
+RE_SAINT_AUBIN = re.compile(r"^SAD\d+$", re.IGNORECASE)
+
+
+def _autre_client(c) -> bool:
+    """Vrai si la commande n'est pas un bon Saint Aubin (numéro SAD…)."""
+    return not RE_SAINT_AUBIN.match((c.numero_commande or "").strip())
+
+
 def construire_rapport(db: Session, annee: int) -> dict:
     toutes = db.query(database.Commande).all()
     commandes = [c for c in toutes if c.date_reception and c.date_reception.year == annee]
@@ -208,6 +216,11 @@ def construire_rapport(db: Session, annee: int) -> dict:
         "produits": liste_produits,
         "saveurs": liste_saveurs,
         "grammages": liste_grammages,
+        "commandes": [
+            {"reference": c.reference, "numero": c.numero_commande, "client": c.client,
+             "date": c.date_reception.strftime("%d/%m/%Y"), "montant": _montant(c),
+             "statut": c.statut, "autre_client": _autre_client(c)}
+            for c in sorted(commandes, key=lambda x: x.date_reception, reverse=True)],
         "commandes_sans_montant": [
             {"reference": c.reference, "numero": c.numero_commande, "client": c.client,
              "date": c.date_reception.strftime("%d/%m/%Y")} for c in sans_montant],
@@ -638,3 +651,17 @@ def corriger_totaux(db: Session = Depends(get_db)):
     db.commit()
     _etat["resultat"] = _construire_resultat(db, _cache["annee"])
     return {"corriges": nb, "resultat": _etat["resultat"]}
+
+
+@router.delete("/commandes/{reference}")
+def supprimer_commande(reference: str, db: Session = Depends(get_db)):
+    """Supprime une commande (et ses produits). Rafraîchit le résultat de la repasse s'il existe."""
+    c = crud.get_commande(db, reference)
+    if not c:
+        raise HTTPException(status_code=404, detail="Commande introuvable")
+    db.query(database.Produit).filter(database.Produit.commande_id == c.id).delete()
+    db.delete(c)
+    db.commit()
+    if _etat.get("etat") == "termine" and _cache.get("annee"):
+        _etat["resultat"] = _construire_resultat(db, _cache["annee"])
+    return {"supprimee": reference, "resultat": _etat.get("resultat")}

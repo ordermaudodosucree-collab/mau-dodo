@@ -55,3 +55,13 @@
 .rap-selection-actions { display: flex; gap: 16px; margin: 6px 0; }
 .rap-lien { background: none; border: none; color: #7b4a1e; text-decoration: underline; cursor: pointer; font-size: 13px; padding: 0; }
 .rap-badge { display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 10px; background: #fde7c2; color: #8a5a00; font-size: 11px; font-weight: 600; }
+
+.rap-suppr { background: #fff; border: 1px solid #e0a39b; color: #b3261e; border-radius: 6px; padding: 3px 10px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.rap-suppr:hover:not(:disabled) { background: #fdecea; }
+.rap-suppr:disabled { opacity: .5; cursor: default; }
+.rap-liste-suppr { list-style: none; padding: 0; margin: 8px 0; }
+.rap-liste-suppr li { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid #f1e4cf; flex-wrap: wrap; }
+.rap-details summary { cursor: pointer; font-weight: 600; font-size: 15px; }
+.rap-details[open] summary { margin-bottom: 8px; }
+.rap-tableau-scroll { overflow-x: auto; }
+.rap-ligne-autre { background: #fff8ea; }

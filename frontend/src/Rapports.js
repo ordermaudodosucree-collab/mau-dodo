@@ -127,6 +127,25 @@ export default function Rapports() {
     }
   };
 
+  const supprimer = async (reference, libelle, statut) => {
+    const avert = statut === 'livre'
+      ? '\n\n⚠️ Cette commande est déjà livrée : le stock a déjà été déduit et ne sera pas remis.' : '';
+    if (!window.confirm(`Supprimer définitivement ${reference} (${libelle}) ?\nCette action est irréversible.${avert}`)) return;
+    try {
+      setEnCours(true);
+      const res = await axios.delete(`${API}/rapports/commandes/${reference}?key=${KEY}`);
+      if (res.data.resultat) setRepasse(prev => ({ ...prev, resultat: res.data.resultat }));
+      toast.success(`${reference} supprimée`);
+      chargerRapport();
+    } catch (e) {
+      toast.error(e.response?.data?.detail || 'Suppression impossible');
+    } finally {
+      setEnCours(false);
+    }
+  };
+
+  const STATUTS = { recu: 'Reçue', production: 'En production', livraison: 'En livraison', livre: 'Livrée' };
+
   const basculer = (numero) =>
     setSelection(sel => sel.includes(numero) ? sel.filter(n => n !== numero) : [...sel, numero]);
 
@@ -243,6 +262,33 @@ export default function Rapports() {
         </>
       )}
 
+      {/* ───────── COMMANDES ENREGISTRÉES (avec suppression) ───────── */}
+      {!chargement && rapport && (
+        <details className="rap-carte rap-details">
+          <summary>🗂️ Commandes enregistrées en {annee} ({rapport.commandes.length}) — vérifier / supprimer</summary>
+          <p className="rap-note">Si une commande n'a rien à voir (essai, autre client…), supprime-la ici : elle sort du CA et des statistiques.</p>
+          <div className="rap-tableau-scroll">
+            <table className="rap-table">
+              <thead><tr><th>Réf.</th><th>N° bon</th><th>Client</th><th>Date</th><th>Total</th><th>Statut</th><th></th></tr></thead>
+              <tbody>
+                {rapport.commandes.map(c => (
+                  <tr key={c.reference} className={c.autre_client ? 'rap-ligne-autre' : ''}>
+                    <td>{c.reference}</td>
+                    <td>{c.numero || '—'}</td>
+                    <td>{c.client}{c.autre_client && <span className="rap-badge">pas Saint Aubin ?</span>}</td>
+                    <td>{c.date}</td>
+                    <td>{c.montant ? mur(c.montant) : <i>sans total</i>}</td>
+                    <td>{STATUTS[c.statut] || c.statut}</td>
+                    <td><button className="rap-suppr" disabled={enCours} onClick={() => supprimer(c.reference, c.numero || c.client, c.statut)}>🗑️</button></td>
+                  </tr>
+                ))}
+                {rapport.commandes.length === 0 && <tr><td colSpan="7">Aucune commande</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      )}
+
       {/* ───────── REPASSE ANNUELLE ───────── */}
       <div className="rap-carte rap-repasse">
         <h3>🔁 Repasse annuelle {annee}</h3>
@@ -317,7 +363,7 @@ export default function Rapports() {
             {rp.totaux_a_corriger.length > 0 && (
               <div className="rap-bloc rap-alerte-bloc">
                 <b>⚠️ {rp.totaux_a_corriger.length} commande(s) sans total dans le logiciel (le PDF contient le total) :</b>
-                <ul>{rp.totaux_a_corriger.map(c => <li key={c.reference}>{c.reference} — {c.numero} — {mur(c.montant_total)}</li>)}</ul>
+                <ul className="rap-liste-suppr">{rp.totaux_a_corriger.map(c => <li key={c.reference}><span>{c.reference} — {c.numero} — {mur(c.montant_total)}</span> <button className="rap-suppr" disabled={enCours} onClick={() => supprimer(c.reference, c.numero)}>🗑️ Supprimer cette commande</button></li>)}</ul>
                 <button className="rap-btn" disabled={enCours} onClick={corrigerTotaux}>
                   🛠️ Corriger ces totaux</button>
               </div>
@@ -333,7 +379,7 @@ export default function Rapports() {
             )}
             {rp.en_base_hors_gmail.length > 0 && (
               <div className="rap-bloc"><b>ℹ️ {rp.en_base_hors_gmail.length} commande(s) du logiciel sans mail correspondant dans Gmail</b> (créées à la main, tests, ou supprimées de Gmail) :
-                <ul>{rp.en_base_hors_gmail.map(c => <li key={c.reference}>{c.reference} — {c.numero || 'sans n°'} — {c.client}</li>)}</ul></div>
+                <ul className="rap-liste-suppr">{rp.en_base_hors_gmail.map(c => <li key={c.reference}><span>{c.reference} — {c.numero || 'sans n°'} — {c.client}</span> <button className="rap-suppr" disabled={enCours} onClick={() => supprimer(c.reference, c.numero || c.client)}>🗑️ Supprimer</button></li>)}</ul></div>
             )}
             {rp.doublons.length > 0 && (
               <div className="rap-bloc"><b>ℹ️ {rp.doublons.length} mail(s) en double</b> (même bon de commande reçu plusieurs fois, compté une seule fois).</div>
